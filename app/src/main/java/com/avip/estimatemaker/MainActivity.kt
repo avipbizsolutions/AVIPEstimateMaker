@@ -125,6 +125,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        DeviceReport.send(this)
         if (Lang.hindi != startedHindi) { recreate(); return }
         Cart.addListener(cartListener)
         refreshCart()
