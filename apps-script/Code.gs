@@ -54,6 +54,9 @@ function doPost(e) {
     if (d.kind === 'allEstimates') return reply({ ok: true, estimates: allEstimates(d) });
     if (d.kind === 'invoiceList') return reply({ ok: true, invoices: invoiceList(d) });
 
+    // Stock and product photos are kept on the AVIP Solar ERP once it is connected (Script property ERP_CIRCLE_KEY).
+    if (ERP_KINDS.indexOf(d.kind) >= 0) { const moved = erpCircle_(d); if (moved) return reply(moved); }
+
     lock.waitLock(20000);
     const book = SpreadsheetApp.openById(SHEET_ID);
     const sheet = saathiSheet(book);
@@ -155,6 +158,56 @@ function doPost(e) {
   } finally {
     try { lock.releaseLock(); } catch (_) {}
   }
+}
+
+// ---------------- Stock and product photos on the AVIP Solar ERP (erp.avipsolar.in) ----------------
+// With the Script property ERP_CIRCLE_KEY set (the value is shown to founders on erp.avipsolar.in > Prices > Stock),
+// this script still checks who is asking, then hands stock and photo requests to the ERP. The ERP copies the
+// "Stock Counts", "Current Stock" and "Product Photos" tabs once, at the first request; from then on those tabs are
+// not written any more ("Product Photos" shows the ERP's list, so app versions that read the tab keep working).
+const ERP_CIRCLE_URL = 'https://erp.avipsolar.in/api/circle';
+const ERP_KINDS = ['stockStatus', 'stockCountDetail', 'stockStart', 'stockCancel', 'stockSubmit', 'setPhoto'];
+
+function erpCircleOn_() { return PropertiesService.getScriptProperties().getProperty('ERP_CIRCLE_ON') === '1'; }
+
+/** The ERP's answer, or null while the ERP is not connected (then the sheet is used, as before). */
+function erpCircle_(d) {
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty('ERP_CIRCLE_KEY');
+  if (!key) return null;
+  const u = teamUser({ token: d.token });
+  const on = erpCircleOn_();
+  const down = { ok: false, error: 'The AVIP server could not be reached. Please try again in a minute.' };
+  const body = {};
+  Object.keys(d).forEach(k => { if (k !== 'key' && k !== 'token') body[k] = d[k]; });
+  let r;
+  try {
+    const res = UrlFetchApp.fetch(ERP_CIRCLE_URL, { method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      payload: JSON.stringify({ key: key, kind: d.kind, user: { name: u.name, mobile: last10(u.mobile), circle: u.circle }, d: body }) });
+    r = JSON.parse(res.getContentText());
+  } catch (e) { return on ? down : null; }
+  if (!r || r.notReady || r.error === 'unauthorised') return on ? down : null;   // not copied yet, or a wrong key: keep using the sheet
+  if (!on) {
+    props.setProperty('ERP_CIRCLE_ON', '1');
+    try { erpCircleTabs_(); } catch (e) {}
+  }
+  return r;
+}
+
+/** After the move: "Product Photos" shows the ERP's list (the old tab is kept, hidden) and the stock tabs say where they went. */
+function erpCircleTabs_() {
+  const book = SpreadsheetApp.openById(SHEET_ID);
+  const ph = book.getSheetByName('Product Photos');
+  if (ph && String(ph.getRange(1, 1).getFormula()).indexOf('erp.avipsolar.in') < 0) {
+    if (!book.getSheetByName('Product Photos (old)')) ph.copyTo(book).setName('Product Photos (old)').hideSheet();
+    ph.clear();
+    ph.getRange(1, 1).setFormula('=IMPORTDATA("https://erp.avipsolar.in/api/circle/photos.csv")');
+  }
+  const day = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'd MMM yyyy');
+  ['Stock Counts', 'Current Stock'].forEach(name => {
+    const sh = book.getSheetByName(name);
+    if (sh) sh.getRange(1, 1).setNote('Moved to erp.avipsolar.in > Prices > Stock on ' + day + '. This tab is not updated any more.');
+  });
 }
 
 /** Run once from the editor: adds the new columns and checks the team login link. */
@@ -824,6 +877,7 @@ function words_(t) { return String(t).toLowerCase().split(/[^a-z0-9.]+/).map(w =
  * Runs every 5 minutes; writes only when something changed.
  */
 function syncPhotos() {
+  if (erpCircleOn_()) return 'Product photos are kept on erp.avipsolar.in > Prices > Product photos now.';
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) return 'Busy, try again';
   try {

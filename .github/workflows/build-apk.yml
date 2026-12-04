@@ -2,6 +2,9 @@ name: Build APK and Play bundle
 
 on:
   push:
+    # the office script is pasted into Google by hand; changing it does not make a new app
+    paths-ignore:
+      - "apps-script/**"
   workflow_dispatch:
 
 permissions:
