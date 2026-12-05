@@ -9,9 +9,10 @@ import java.net.URL
 import java.net.URLEncoder
 
 /**
- * Prices and settings come straight from the AVIP Google Sheet ("anyone with the
- * link can view"), read as CSV. The last good copy is kept on the phone, so the
- * app still works offline.
+ * Prices, settings, photos and HSN codes come from the AVIP Solar ERP (erp.avipsolar.in),
+ * where the founders publish them; if it cannot be reached, from the AVIP Google Sheet,
+ * which keeps a copy. Both are read as CSV in the same shape. The last good copy is kept
+ * on the phone, so the app still works offline.
  */
 object Catalog {
 
@@ -44,6 +45,23 @@ object Catalog {
 
     val isLoaded get() = products.isNotEmpty()
 
+    private const val ERP = "https://erp.avipsolar.in/api/circle/"
+
+    private fun erpFile(tab: String) = when (tab) {
+        PRICES_TAB -> "prices.csv"
+        SETTINGS_TAB -> "settings.csv"
+        PHOTOS_TAB -> "photos.csv"
+        else -> "hsn.csv"
+    }
+
+    /** One tab: from the ERP, or from the sheet when the ERP does not have it (yet) or cannot be reached. */
+    private fun fetchTab(tab: String): String =
+        try {
+            download(ERP + erpFile(tab)).also { if (!it.trimStart().startsWith("\"")) error("not a list") }
+        } catch (_: Exception) {
+            download(url(tab))
+        }
+
     private fun url(tab: String) =
         "https://docs.google.com/spreadsheets/d/$SHEET_ID/gviz/tq?tqx=out:csv&headers=1&sheet=" +
             URLEncoder.encode(tab, "UTF-8").replace("+", "%20")
@@ -73,19 +91,19 @@ object Catalog {
     /** Downloads fresh prices from the sheet. Returns true on success. */
     suspend fun refresh(context: Context): Boolean = withContext(Dispatchers.IO) {
         try {
-            val prices = download(url(PRICES_TAB))
-            val sets = download(url(SETTINGS_TAB))
+            val prices = fetchTab(PRICES_TAB)
+            val sets = fetchTab(SETTINGS_TAB)
             apply(prices, sets) // throws if the data is unusable, keeping the old copy
             pricesFile(context).writeText(prices)
             settingsFile(context).writeText(sets)
             try {
-                val photos = download(url(PHOTOS_TAB))
+                val photos = fetchTab(PHOTOS_TAB)
                 photoRules = parsePhotos(photos)
                 photosFile(context).writeText(photos)
             } catch (_: Exception) {
             }
             try {
-                val hsn = download(url(HSN_TAB))
+                val hsn = fetchTab(HSN_TAB)
                 val rules = parseHsn(hsn)
                 if (rules.isNotEmpty()) { hsnRules = rules; hsnFile(context).writeText(hsn) }
             } catch (_: Exception) {

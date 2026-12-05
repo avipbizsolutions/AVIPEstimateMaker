@@ -18,6 +18,10 @@
  *    (First time: Deploy > New deployment > Web app, Execute as Me, access Anyone,
  *    and put the /exec URL in App Settings → saathi_log_url.)
  *
+ * AVIP Solar ERP (erp.avipsolar.in): with the Script property ERP_CIRCLE_KEY set, stock and photos are
+ * kept there; a founder then moves the whole office there (erp.avipsolar.in → Solar Circle). After the move
+ * this address passes every request to the ERP and this sheet is kept as a copy of the ERP's data.
+ *
  * Product photos ("Product Photos" tab): one row per product in App Prices, kept in step
  * automatically (every 5 minutes, and from the "Bihar Solar Circle" menu). Paste a photo link
  * in "Photo URL", or managers / founders set it from the app (saved in AVIP's Drive).
@@ -43,7 +47,11 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
     const d = JSON.parse(e.postData.contents);
+    // the AVIP Solar ERP taking over (or keeping this sheet as its copy): only with the ERP's key
+    if (String(d.kind || '').indexOf('erpCircle') === 0) return reply(Object.assign({ ok: true }, erpOffice_(d)));
     if (d.key !== SHARED_KEY) return reply({ ok: false, error: 'unauthorised' });
+    // after the move every request is answered by the ERP; phones that still use this address get the same answer
+    if (erpOfficeMoved_()) return erpForward_(e.postData.contents);
 
     // ---- AVIP Team (read-only or no sheet writes: no lock) ----
     if (d.kind === 'teamLogin') return reply(teamLogin(d));
@@ -192,6 +200,86 @@ function erpCircle_(d) {
     try { erpCircleTabs_(); } catch (e) {}
   }
   return r;
+}
+
+// ---------------- The whole office on the AVIP Solar ERP ----------------
+// erpCircleState  – is this the new script, has the office moved, how far the copy back into this sheet has got
+// erpCircleMaster – the move itself ({on}); from then on this address passes every request to the ERP
+// erpCircleDump   – the rows of one tab (in pages), and the key that scrambles the partners' PINs, so every PIN stays valid
+// erpCircleMirror – after the move: the ERP's changes written into this sheet, in order, never twice (the sheet stays a full copy)
+const ERP_OFFICE_URL = 'https://erp.avipsolar.in/api/circle/office';
+const ERP_OFFICE_TABS = ['Surya Saathi', 'Quotations Log', 'Tax Invoices', 'Deletion Requests', 'App Settings'];
+
+function erpOfficeMoved_() { return PropertiesService.getScriptProperties().getProperty('ERP_CIRCLE_MASTER') === '1'; }
+
+function erpOffice_(d) {
+  const props = PropertiesService.getScriptProperties();
+  const want = String(props.getProperty('ERP_CIRCLE_KEY') || ''), got = String(d.circleKey || '');
+  let diff = want.length < 24 || got.length !== want.length ? 1 : 0;
+  for (let i = 0; !diff && i < want.length; i++) diff |= want.charCodeAt(i) ^ got.charCodeAt(i);
+  if (diff) throw new Error('Not allowed');
+  const book = SpreadsheetApp.openById(SHEET_ID);
+  if (d.kind === 'erpCircleState') return { office: 2, master: erpOfficeMoved_(), mirrorSeq: Number(props.getProperty('ERP_CIRCLE_MIRROR_SEQ') || 0) };
+  if (d.kind === 'erpCircleDump') {
+    if (ERP_OFFICE_TABS.indexOf(d.tab) < 0) throw new Error('unknown tab');
+    const sh = book.getSheetByName(d.tab);
+    const nr = sh ? sh.getLastRow() : 0, nc = sh ? sh.getLastColumn() : 0;
+    const from = Math.max(1, Number(d.from) || 1), n = Math.max(1, Math.min(Number(d.n) || 200, 500));
+    const take = nr >= from && nc ? Math.min(n, nr - from + 1) : 0;
+    const rows = take ? sh.getRange(from, 1, take, nc).getValues().map(r => r.map(v => v instanceof Date ? { d: v.getTime() } : v)) : [];
+    return { tab: d.tab, total: nr, from: from, rows: rows, secret: secret_() };
+  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    if (d.kind === 'erpCircleMaster') {
+      if (d.on) props.setProperty('ERP_CIRCLE_MASTER', '1'); else props.deleteProperty('ERP_CIRCLE_MASTER');
+      if (d.on && d.resetMirror) props.setProperty('ERP_CIRCLE_MIRROR_SEQ', '0');
+      return { master: !!d.on };
+    }
+    if (d.kind === 'erpCircleMirror') {
+      let last = Number(props.getProperty('ERP_CIRCLE_MIRROR_SEQ') || 0), done = 0;
+      (d.batches || []).forEach(b => {
+        if (!(b.seq > last)) return; // sent twice: already written
+        (b.ops || []).forEach(op => erpMirrorOp_(book, op));
+        last = b.seq; done++;
+        props.setProperty('ERP_CIRCLE_MIRROR_SEQ', String(last));
+      });
+      SpreadsheetApp.flush();
+      return { mirrorSeq: last, applied: done };
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  throw new Error('unknown kind');
+}
+
+/** One change from the ERP: { s: tab, del: row } or { s: tab, set: [[row, col, value], …] }. */
+function erpMirrorOp_(book, op) {
+  if (ERP_OFFICE_TABS.indexOf(op.s) < 0) return;
+  const sh = book.getSheetByName(op.s) || book.insertSheet(op.s);
+  if (op.del) { if (op.del <= sh.getMaxRows()) sh.deleteRow(op.del); return; }
+  const val = v => v && typeof v === 'object' && 'd' in v ? new Date(v.d) : v;
+  const cells = (op.set || []).slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let i = 0;
+  while (i < cells.length) {
+    let j = i; // cells side by side in one row are written together
+    while (j + 1 < cells.length && cells[j + 1][0] === cells[i][0] && cells[j + 1][1] === cells[j][1] + 1) j++;
+    const r = cells[i][0], c = cells[i][1], n = j - i + 1;
+    if (r > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), r - sh.getMaxRows() + 200);
+    if (c + n - 1 > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), c + n - 1 - sh.getMaxColumns());
+    sh.getRange(r, c, 1, n).setValues([cells.slice(i, j + 1).map(x => val(x[2]))]);
+    i = j + 1;
+  }
+}
+
+/** After the move: the request goes to the ERP and its answer comes back unchanged. */
+function erpForward_(text) {
+  try {
+    const res = UrlFetchApp.fetch(ERP_OFFICE_URL, { method: 'post', contentType: 'text/plain;charset=utf-8', payload: text, muteHttpExceptions: true });
+    if (res.getResponseCode() === 200) return ContentService.createTextOutput(res.getContentText()).setMimeType(ContentService.MimeType.JSON);
+  } catch (e) {}
+  return reply({ ok: false, error: 'The AVIP server could not be reached. Please try again in a minute.' });
 }
 
 /** After the move: "Product Photos" shows the ERP's list (the old tab is kept, hidden) and the stock tabs say where they went. */
