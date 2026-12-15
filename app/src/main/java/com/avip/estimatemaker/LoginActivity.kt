@@ -44,7 +44,8 @@ class LoginActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!Catalog.isLoaded) Catalog.loadCached(this)
-        team = intent.getBooleanExtra(EXTRA_TEAM, false)
+        // Google Play build: only Surya Saathis (B2B customers) log in here; the AVIP Team uses the AVIP Solar app
+        team = !Store.IS_PLAY && intent.getBooleanExtra(EXTRA_TEAM, false)
 
         val root = vertical {
             background = gradient(0f, 0xFF0B5A33.toInt(), 0xFF14935A.toInt())
@@ -157,6 +158,13 @@ class LoginActivity : AppCompatActivity() {
 
     private fun showTabs() {
         tabs.removeAllViews()
+        if (Store.IS_PLAY) {
+            team = false
+            tabs.visibility = View.GONE
+            teamNote.visibility = View.GONE
+            saathiLinks.visibility = View.VISIBLE
+            return
+        }
         listOf(false to tr("Surya Saathi", "सूर्य साथी"), true to tr("AVIP Team", "AVIP टीम")).forEach { (isTeam, label) ->
             val on = team == isTeam
             tabs.addView(text(label, 14f, if (on) Color.WHITE else Ui.TEXT, bold = true) {
