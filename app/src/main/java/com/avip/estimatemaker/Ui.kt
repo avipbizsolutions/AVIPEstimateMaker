@@ -340,8 +340,9 @@ fun Activity.grievanceCard(): View = card {
     }
 }
 
-/** Privacy policy page from App Settings → privacy_url; blank = no link shown. */
-fun privacyUrl(): String? = Catalog.settings["privacy_url"].takeIf { it.startsWith("https://") }
+/** Privacy policy page: App Settings → privacy_url when the office set one, otherwise the page on erp.avipsolar.in. */
+const val PRIVACY_URL = "https://erp.avipsolar.in/legal/solar-circle/privacy"
+fun privacyUrl(): String? = Catalog.settings["privacy_url"].takeIf { it.startsWith("https://") } ?: PRIVACY_URL
 
 fun Activity.openWeb(url: String) {
     try {
