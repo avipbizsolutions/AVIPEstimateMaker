@@ -174,7 +174,8 @@ function doPost(e) {
 // "Stock Counts", "Current Stock" and "Product Photos" tabs once, at the first request; from then on those tabs are
 // not written any more ("Product Photos" shows the ERP's list, so app versions that read the tab keep working).
 const ERP_CIRCLE_URL = 'https://erp.avipsolar.in/api/circle';
-const ERP_KINDS = ['stockStatus', 'stockCountDetail', 'stockStart', 'stockCancel', 'stockSubmit', 'setPhoto'];
+// dirSave: an installer or transporter added or corrected from the app (the two lists are kept on the ERP)
+const ERP_KINDS = ['stockStatus', 'stockCountDetail', 'stockStart', 'stockCancel', 'stockSubmit', 'setPhoto', 'dirSave'];
 
 function erpCircleOn_() { return PropertiesService.getScriptProperties().getProperty('ERP_CIRCLE_ON') === '1'; }
 
