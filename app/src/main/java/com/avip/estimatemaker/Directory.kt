@@ -28,6 +28,8 @@ object Directory {
         val area: String,
         val vehicleType: String,
         val vehicleNo: String,
+        /** The entry's number on the AVIP server (needed to correct it); 0 for a list read from the old sheet. */
+        val id: Int = 0,
     )
 
     @Volatile var installers: List<Entry> = emptyList(); private set
@@ -62,9 +64,23 @@ object Directory {
         return ok
     }
 
+    private const val ERP = "https://erp.avipsolar.in/api/circle/"
+    private fun prefs(c: Context) = c.applicationContext.getSharedPreferences("bc_directory", Context.MODE_PRIVATE)
+
+    /**
+     * The lists are kept on the AVIP server (where the team adds to them and corrects them). The old sheet is
+     * read only by a phone that has never yet got a list from the server: after that the sheet is out of date.
+     */
     suspend fun refresh(c: Context, kind: Kind): Boolean = withContext(Dispatchers.IO) {
+        val fromServer = "server_${kind.name}"
         try {
-            val csv = download("https://docs.google.com/spreadsheets/d/${sheetId(kind)}/gviz/tq?tqx=out:csv&headers=1")
+            val csv = try {
+                download(ERP + kind.name.lowercase() + ".csv").also { if (!it.trimStart().startsWith("\"ID\"")) error("not a list") }
+                    .also { prefs(c).edit().putBoolean(fromServer, true).apply() }
+            } catch (e: Exception) {
+                if (prefs(c).getBoolean(fromServer, false)) throw e
+                download("https://docs.google.com/spreadsheets/d/${sheetId(kind)}/gviz/tq?tqx=out:csv&headers=1")
+            }
             val rows = parse(kind, csv)
             if (rows.isEmpty() && list(kind).isNotEmpty()) error("empty")
             set(kind, rows)
@@ -75,6 +91,13 @@ object Directory {
             if (list(kind).isEmpty()) loadCached(c)
             false
         }
+    }
+
+    /** Adds a person ([id] 0) or corrects one, on the AVIP server; then reads the list again. Throws [ApiException]. */
+    suspend fun save(c: Context, kind: Kind, id: Int, name: String, phone: String, location: String, area: String, vehicleType: String, vehicleNo: String) {
+        Api.call(c, "dirSave", org.json.JSONObject().put("token", Session.token(c)).put("list", kind.name.lowercase()).put("id", id)
+            .put("name", name).put("phone", phone).put("location", location).put("area", area).put("vehicleType", vehicleType).put("vehicleNo", vehicleNo))
+        refresh(c, kind)
     }
 
     private fun set(kind: Kind, rows: List<Entry>) {
@@ -99,6 +122,7 @@ object Directory {
         if (rows.size < 2) return emptyList()
         val h = rows[0].map { it.trim().lowercase() }
         fun col(vararg keys: String) = h.indexOfFirst { head -> keys.any { head.contains(it) } }
+        val cId = h.indexOf("id")
         val cName = col("name")
         val cPhone = col("phone", "mobile", "contact")
         val cLoc = col("base location", "location", "city")
@@ -117,6 +141,7 @@ object Directory {
                 area = if (kind == Kind.INSTALLERS) titleCase(v(cArea)) else "",
                 vehicleType = if (kind == Kind.TRANSPORTERS) titleCase(v(cType)) else "",
                 vehicleNo = if (kind == Kind.TRANSPORTERS) v(cNo).uppercase().replace(" ", "") else "",
+                id = v(cId).toIntOrNull() ?: 0,
             )
         }
     }
